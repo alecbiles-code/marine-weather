@@ -9,8 +9,13 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
-  e.respondWith(fetch(req).then((res) => {
-    if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+  // cache: 'no-cache' makes the network step real: plain fetch() would take the browser's HTTP
+  // cache, where GitHub Pages lets every file sit for 10 minutes. After a deploy that served the
+  // new index.html with the old app.js, and the Tides and hour-by-hour panels never filled.
+  // Revalidating costs one 304 per unchanged file.
+  e.respondWith(fetch(req, { cache: 'no-cache' }).then((res) => {
+    // One copy per file: drop copies stamped with an older ?v= so the offline fallback below gets this one.
+    if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.delete(req, { ignoreSearch: true }).then(() => c.put(req, copy))); }
     return res;
   }).catch(() => caches.match(req, { ignoreSearch: true }).then((hit) => hit || Response.error())));
 });
