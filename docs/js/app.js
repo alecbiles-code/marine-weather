@@ -1,5 +1,6 @@
-import { loadZones, loadStations, zonesAtPoint, zoneGeometry, activeAlerts, latestObs, loadForecast } from './api.js';
+import { loadZones, loadStations, zonesAtPoint, zoneGeometry, activeAlerts, latestObs, loadForecast, pointGrid, loadTideStations, tidePredictions } from './api.js';
 import { splitPeriods, ugcExpiry, reflow, preambleParts } from './nws-text.js';
+import { nm, nearest, gridRows, nextHours, HOUR } from './hourly.js';
 import { magnetic, pill, swap } from './motion.js';
 
 // Map view used on first visit, before any spot has been picked: the SC and GA coast.
@@ -9,6 +10,10 @@ const OLD_HOURS = 12;
 // Observations older than this are flagged as old.
 const OBS_OLD_HOURS = 2;
 const CACHE_MAX = 15;
+// Hours shown in the hour-by-hour table.
+const HOURS = 48;
+// Tide stations farther than this from the point are not used: their tides would not describe the water there.
+const TIDE_MAX_NM = 30;
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -22,6 +27,8 @@ let byId = new Map();
 let current = null;
 let findMap = null;
 let navSelect = () => {};
+/** The point the hour-by-hour panel and tides describe: the spot picked on the map or by location, else the zone's center. */
+let spot = null;
 
 // ---------- formatting ----------
 
@@ -93,8 +100,8 @@ function search(q) {
   return scored.sort((a, b) => a[0] - b[0] || a[1].id.localeCompare(b[1].id)).slice(0, 40).map((x) => x[1]);
 }
 
-function zoneItem(z, extra = '') {
-  return `<li><a class="item" href="#${z.id}"><span class="code">${esc(z.id)}</span>
+function zoneItem(z, extra = '', at = '') {
+  return `<li><a class="item" href="#${z.id}${at}"><span class="code">${esc(z.id)}</span>
     <span class="item-main"><span class="item-name">${esc(z.name)}</span>
     <span class="item-sub">${esc(z.type)} · office ${esc(z.office)}${z.products[0] ? ` · ${esc(z.products[0].h)}` : ''}${extra}</span></span></a></li>`;
 }
@@ -156,13 +163,15 @@ async function pickPoint(lat, lon) {
   try { ids = await zonesAtPoint(lat, lon); }
   catch (err) { status.className = 'status error'; status.textContent = `Zone lookup failed: ${err.message} You can still search by name or code.`; return; }
   const found = ids.map((id) => byId.get(id)).filter(Boolean);
-  if (found.length === 1) { status.textContent = ''; status.className = 'status'; location.hash = found[0].id; return; }
+  // The point rides along in the address (#AMZ362@32.400,-80.300) so the hourly panel and a shared link describe this spot.
+  if (found.length === 1) { status.textContent = ''; status.className = 'status'; location.hash = `${found[0].id}@${lat.toFixed(3)},${lon.toFixed(3)}`; return; }
   const options = found.length ? found : nearbyZones(lat, lon);
   status.className = 'status';
   status.textContent = found.length ? 'This spot is in more than one marine zone. Pick one:'
     : options.length ? 'That spot is not inside a marine forecast zone (it may be land or a harbor edge). Zones nearby:'
       : 'No marine forecast zone covers that spot. Try tapping open water closer to the coast or a lake.';
-  list.innerHTML = options.map((z) => zoneItem(z)).join('');
+  // Several zones contain the spot: keep the spot. None does (land, harbor edge): each zone uses its own center.
+  list.innerHTML = options.map((z) => zoneItem(z, '', found.length ? `@${lat.toFixed(3)},${lon.toFixed(3)}` : '')).join('');
   list.hidden = !options.length;
 }
 
@@ -181,15 +190,6 @@ function initLocate() {
   });
 }
 
-// ---------- distance ----------
-
-function nm(lat1, lon1, lat2, lon2) {
-  const r = Math.PI / 180;
-  const a = Math.sin(((lat2 - lat1) * r) / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(((lon2 - lon1) * r) / 2) ** 2;
-  return 3440.065 * 2 * Math.asin(Math.sqrt(a));
-}
-
-
 // ---------- zone view ----------
 
 const views = ['find', 'saved', 'zone'];
@@ -207,8 +207,9 @@ function renderSaveBtn() {
   b.querySelector('span').textContent = on ? 'Saved' : 'Save';
 }
 
-async function openZone(z) {
+async function openZone(z, at) {
   current = z;
+  spot = at || { lat: z.pt[0], lon: z.pt[1], center: true };
   showView('zone');
   window.scrollTo(0, 0);
   document.title = `${z.id} marine forecast`;
@@ -220,6 +221,7 @@ async function openZone(z) {
   renderSources(z, null);
   resetBoundary();
   loadZoneForecast(z);
+  loadPoint(z, spot);
   loadObs(z);
 }
 
@@ -313,6 +315,137 @@ const viewPill = () => `<div class="pill sm" role="tablist" aria-label="Forecast
 
 const periodsList = (periods) => `<ol class="periods">${periods.map((p, i) =>
   `<li style="--i:${i}"><span class="p-label">${esc(p.label)}</span><p>${emphasize(p.text)}</p></li>`).join('')}</ol>`;
+
+// ---------- hour by hour and tides ----------
+
+const fmt = (ms, tz, opts) => new Intl.DateTimeFormat('en-US', { ...opts, timeZone: tz || undefined }).format(ms);
+const dayKey = (ms, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz || undefined }).format(ms);
+const dayLabel = (ms, tz) => fmt(ms, tz, { weekday: 'short', month: 'short', day: 'numeric' });
+const clock = (ms, tz) => fmt(ms, tz, { hour: 'numeric', minute: '2-digit' });
+const tzAbbr = (ms, tz) => new Intl.DateTimeFormat('en-US', { timeZone: tz || undefined, timeZoneName: 'short' }).formatToParts(ms).find((p) => p.type === 'timeZoneName')?.value || '';
+const compass = (deg) => (deg == null ? '' : COMPASS[Math.round(deg / 22.5) % 16]);
+const spotLabel = (at) => `${at.center ? "the zone's center point" : 'the spot you picked'}, ${Math.abs(at.lat).toFixed(3)}°${at.lat < 0 ? 'S' : 'N'} ${Math.abs(at.lon).toFixed(3)}°${at.lon < 0 ? 'W' : 'E'}`;
+const link = (u, t) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>`;
+const tidePage = (id) => `https://tidesandcurrents.noaa.gov/noaatidepredictions.html?id=${encodeURIComponent(id)}`;
+
+/**
+ * Tides for a point: high and low times at the nearest NOAA station, and hourly heights at the
+ * nearest station that publishes them (subordinate stations publish only highs and lows).
+ */
+async function loadTides(at, hours) {
+  const { stations } = await loadTideStations();
+  const near = nearest(stations, at.lat, at.lon);
+  if (!near || near.nm > TIDE_MAX_NM) return { near, tooFar: true };
+  let hourlyAt = near.item.type === 'R' ? near : nearest(stations.filter((s) => s.type === 'R'), at.lat, at.lon);
+  if (hourlyAt && hourlyAt.nm > TIDE_MAX_NM) hourlyAt = null;
+  const [hilo, hourly] = await Promise.allSettled([
+    // A day either side, so "today" is complete in any US time zone.
+    tidePredictions(near.item.id, hours[0] - 24 * HOUR, 96, 'hilo'),
+    hourlyAt ? tidePredictions(hourlyAt.item.id, hours[0], hours.length, 'h') : null,
+  ]);
+  return { near, hilo, hourlyAt, hourly, fetchedAt: Date.now() };
+}
+
+async function loadPoint(z, at) {
+  const boxes = [$('#hr'), $('#tide')];
+  boxes.forEach((b) => swap(b, 'loading'));
+  const hours = nextHours(Date.now(), HOURS);
+  const [grid, tide] = await Promise.allSettled([pointGrid(at.lat, at.lon), loadTides(at, hours)]);
+  if (current !== z || spot !== at) return;
+  $('#tide-content').innerHTML = tideHtml(z, at, tide);
+  $('#hr-content').innerHTML = hourlyHtml(z, at, grid, tide, hours);
+  document.querySelectorAll('.point-retry').forEach((b) => b.addEventListener('click', () => loadPoint(z, at)));
+  boxes.forEach((b) => swap(b, 'ready'));
+}
+
+const retryBtn = () => '<button class="btn point-retry" type="button" data-magnetic><span>Try again</span></button>';
+const unavailable = (what, err) => `<div class="state error"><span class="badge bad">Unavailable</span>
+  <p>Could not load ${what}: ${esc(err?.message || 'unknown error')} Nothing is shown rather than guessed numbers.</p>${retryBtn()}</div>`;
+
+function tideHtml(z, at, res) {
+  if (res.status === 'rejected') return unavailable('the NOAA tide station list', res.reason);
+  const { near, tooFar, hilo, hourlyAt, hourly, fetchedAt } = res.value;
+  const map = link('https://tidesandcurrents.noaa.gov/tide_predictions.html', 'NOAA tide prediction stations map');
+  if (tooFar) {
+    return `<p class="empty">No NOAA tide prediction station within ${TIDE_MAX_NM} nm of ${esc(spotLabel(at))}${near ? ` (the nearest, ${esc(near.item.name)}, is ${Math.round(near.nm)} nm away)` : ''}. Tides that far off would not describe this water, so none are shown. ${map}</p>`;
+  }
+  const s = near.item;
+  const head = `<div class="t-station"><span class="code">${esc(s.id)}</span><b>${esc(s.name)}${s.state ? `, ${esc(s.state)}` : ''}</b>
+    <span class="muted">${near.nm.toFixed(1)} nm from ${esc(spotLabel(at))}</span></div>
+    <p class="fine">Nearest NOAA tide prediction station to this point. Tides here can differ in time and height from the station's, more so the farther away it is.</p>`;
+  const days = hilo.status === 'fulfilled' ? hiloHtml(hilo.value, z.tz) : unavailable('high and low tide times', hilo.reason);
+  let hourlyNote = '';
+  if (!hourlyAt) hourlyNote = `<p class="fine">No station within ${TIDE_MAX_NM} nm publishes hourly tide heights, so the hour-by-hour table has no tide column.</p>`;
+  else if (hourlyAt.item.id !== s.id) {
+    hourlyNote = `<p class="fine">This station publishes high and low times only. Hourly tide heights in the table below are from
+      <span class="code sm">${esc(hourlyAt.item.id)}</span> ${esc(hourlyAt.item.name)}, ${hourlyAt.nm.toFixed(1)} nm away, the nearest station that publishes them.</p>`;
+  }
+  if (hourlyAt && hourly.status === 'rejected') hourlyNote += `<p class="state warn">Hourly tide heights could not load (${esc(hourly.reason.message)}).</p>`;
+  return `${head}${days}${hourlyNote}
+    <p class="fine">Predicted by NOAA from tide tables, not measured: strong wind and low or high pressure can push the water higher or lower. Heights in feet above mean lower low water (MLLW). Times in ${esc(tzAbbr(Date.now(), z.tz))}. Fetched ${esc(clock(fetchedAt, z.tz))}.</p>
+    <p class="fine">${link(tidePage(s.id), `NOAA tide predictions for ${s.id}`)}${hourlyAt && hourlyAt.item.id !== s.id ? ` · ${link(tidePage(hourlyAt.item.id), `for ${hourlyAt.item.id}`)}` : ''}</p>`;
+}
+
+/** Today's and tomorrow's highs and lows, in the zone's time zone. Past ones are dimmed. */
+function hiloHtml(events, tz) {
+  const now = Date.now();
+  const keys = [dayKey(now, tz), dayKey(now + 24 * HOUR, tz)];
+  const days = keys.map((k, i) => {
+    const list = events.filter((e) => dayKey(e.t, tz) === k);
+    const title = `${i ? 'Tomorrow' : 'Today'}, ${dayLabel(i ? now + 24 * HOUR : now, tz)}`;
+    const rows = list.map((e) => `<li class="${e.t < now ? 'past' : ''}"><span class="t-kind ${e.type === 'H' ? 'hi' : 'lo'}">${e.type === 'H' ? 'High' : 'Low'}</span>
+      <b>${esc(clock(e.t, tz))}</b><span>${e.v.toFixed(1)} ft</span></li>`).join('');
+    return `<div class="t-day"><h3>${esc(title)}</h3>${rows ? `<ul>${rows}</ul>` : '<p class="fine">No high or low listed by NOAA.</p>'}</div>`;
+  });
+  return `<div class="t-days">${days.join('')}</div>`;
+}
+
+const MISSING = {
+  wind: 'Wind: not available here. The NWS grid has no wind forecast for this point in the next 48 hours.',
+  gust: 'Gusts: not available here. The NWS grid has no gust forecast for this point in the next 48 hours.',
+  wave: 'Wave height: not available here. The NWS grid has no wave forecast for this point, as is usual in harbors, rivers, sounds and on land. The official text above gives the zone\'s seas or waves.',
+};
+
+function hourlyHtml(z, at, grid, tide, hours) {
+  if (grid.status === 'rejected') return unavailable('the NWS hourly forecast for this point', grid.reason);
+  const props = grid.value;
+  if (!props) {
+    return `<p class="empty">NWS has no gridded hourly forecast at ${esc(spotLabel(at))}: the point is outside the NWS forecast grids, which end some distance offshore. The official text forecast above covers this zone.</p>`;
+  }
+  let rows;
+  try { rows = gridRows(props, hours); } catch (err) { return unavailable('the NWS hourly forecast for this point', err); }
+  const t = tide.status === 'fulfilled' && tide.value.hourly?.status === 'fulfilled' ? tide.value : null;
+  const tideAt = new Map((t?.hourly.value || []).map((p) => [p.t, p.v]));
+  const cols = ['wind', 'gust', 'wave'].filter((k) => rows.some((r) => r[k] != null));
+  const showTide = rows.some((r) => tideAt.has(r.t));
+  const age = Date.now() - new Date(props.updateTime);
+  const badge = age < -10 * 60000 ? '<span class="badge warn">Check time</span>'
+    : !cols.length ? '<span class="badge bad">No values</span>'
+      : age > OLD_HOURS * 3600000 ? '<span class="badge warn">Older than usual</span>' : '<span class="badge ok">Current</span>';
+  const tzA = tzAbbr(hours[0], z.tz);
+  const head = `<div class="fresh-row">${badge}<p class="issued">NWS gridded forecast, updated <b>${esc(fmtTime(props.updateTime, z.tz))}</b> <span class="muted">(${esc(ago(age))})</span></p></div>
+    <p class="fine">For one point, not the whole zone: ${esc(spotLabel(at))} (NWS grid ${esc(props.gridId)} ${props.gridX},${props.gridY}). Conditions elsewhere in the zone can differ; tap the map to pick another spot.</p>`;
+  const notes = ['wind', 'gust', 'wave'].filter((k) => !cols.includes(k)).map((k) => `<p class="state warn">${MISSING[k]}</p>`).join('');
+  const tideNote = showTide ? '' : '<p class="fine">Tide: no hourly heights for this point; see Tides above.</p>';
+  const links = `<p class="fine">${link(`https://forecast.weather.gov/MapClick.php?lat=${at.lat.toFixed(4)}&lon=${at.lon.toFixed(4)}&FcstType=graphical`, 'NWS hourly graph for this point')} · ${link(props['@id'] || `https://api.weather.gov/gridpoints/${props.gridId}/${props.gridX},${props.gridY}`, 'this gridpoint on api.weather.gov (JSON)')}</p>`;
+  if (!cols.length) return `${head}${notes}<p class="state warn">The NWS grid has no wind or wave values for the next ${HOURS} hours here, so there is nothing to show.</p>${links}`;
+  const label = { wind: 'Wind<small>kt</small>', gust: 'Gust<small>kt</small>', wave: 'Waves<small>ft</small>' };
+  const cell = { wind: (r) => r.wind == null ? null : `${compass(r.dir)} ${Math.round(r.wind)}`, gust: (r) => r.gust == null ? null : Math.round(r.gust), wave: (r) => r.wave == null ? null : Math.round(r.wave) };
+  const td = (v) => (v == null ? '<td class="na">n/a</td>' : `<td>${esc(v)}</td>`);
+  let lastDay = '';
+  const body = rows.map((r) => {
+    const k = dayKey(r.t, z.tz);
+    const day = k === lastDay ? '' : `<tr class="day"><th colspan="${cols.length + 1 + showTide}" scope="colgroup">${esc(dayLabel(r.t, z.tz))}</th></tr>`;
+    lastDay = k;
+    const tv = tideAt.get(r.t);
+    return `${day}<tr><th scope="row">${esc(fmt(r.t, z.tz, { hour: 'numeric' }))}</th>${cols.map((c) => td(cell[c](r))).join('')}${showTide ? td(tv == null ? null : tv.toFixed(1)) : ''}</tr>`;
+  }).join('');
+  return `${head}${notes}
+    <table class="hours"><thead><tr><th scope="col">${esc(tzA)}</th>${cols.map((c) => `<th scope="col">${label[c]}</th>`).join('')}${showTide ? '<th scope="col">Tide<small>ft</small></th>' : ''}</tr></thead>
+    <tbody>${body}</tbody></table>
+    <p class="fine">Wind and gusts in knots; direction is where the wind blows from. Waves: NWS gridded wave height in feet (significant wave height; some waves will be higher). ${showTide ? `Tide: predicted height in feet above MLLW at NOAA station ${esc(t.hourlyAt.item.id)} ${esc(t.hourlyAt.item.name)}, ${t.hourlyAt.nm.toFixed(1)} nm away.` : ''} Times in ${esc(tzA)}.</p>
+    ${tideNote}${links}`;
+}
 
 // ---------- observations ----------
 
@@ -424,7 +557,10 @@ function initTheme() {
     btn.textContent = THEME_LABEL[t];
     btn.setAttribute('aria-label', `Color theme: ${THEME_LABEL[t]}. Tap to change.`);
   };
-  apply(store.get('mw.theme', 'auto'));
+  // Stored as a plain string (the inline script in index.html reads it that way before first paint), not JSON.
+  let saved = null;
+  try { saved = localStorage.getItem('mw.theme'); } catch { /* storage blocked */ }
+  apply(THEMES.includes(saved) ? saved : 'auto');
   btn.addEventListener('click', () => {
     const t = THEMES[(THEMES.indexOf(document.documentElement.dataset.theme) + 1) % THEMES.length];
     localStorage.setItem('mw.theme', t);
@@ -442,9 +578,10 @@ async function share() {
 }
 
 function route() {
-  const h = decodeURIComponent(location.hash.slice(1)).trim().toUpperCase();
+  const [h, at] = decodeURIComponent(location.hash.slice(1)).trim().toUpperCase().split('@');
   if (h === 'SAVED') return showView('saved');
-  if (byId.has(h)) return openZone(byId.get(h));
+  const ll = /^(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)$/.exec(at || '');
+  if (byId.has(h)) return openZone(byId.get(h), ll && { lat: Number(ll[1]), lon: Number(ll[2]) });
   current = null;
   document.title = 'Marine Forecast';
   showView('find');
@@ -472,7 +609,7 @@ async function start() {
   initFindMap();
   $('#save').addEventListener('click', () => current && toggleFav(current.id));
   $('#share').addEventListener('click', share);
-  $('#refresh').addEventListener('click', () => current && (loadZoneForecast(current), loadObs(current)));
+  $('#refresh').addEventListener('click', () => current && (loadZoneForecast(current), loadPoint(current, spot), loadObs(current)));
   $('#boundary').addEventListener('toggle', showBoundary);
   addEventListener('hashchange', route);
   renderSaved();

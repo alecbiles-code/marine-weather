@@ -177,6 +177,34 @@ details > summary { list-style-position: inside; cursor: pointer; }
 .v { font-size: 1.2rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 .u { font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .links li { padding: 6px 0; }
+
+/* Tides */
+.t-station { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+.t-station .muted { font-size: .85rem; }
+.t-days { display: grid; gap: 4px 18px; margin: 8px 0; }
+@media (min-width: 520px) { .t-days { grid-template-columns: 1fr 1fr; } }
+.t-day h3 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: .6rem 0 .2rem; }
+.t-day ul { list-style: none; margin: 0; padding: 0; }
+.t-day li { display: grid; grid-template-columns: 4rem 1fr auto; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.t-day li:first-child { border-top: 0; }
+.t-day li.past { opacity: .5; }
+.t-kind { font: 700 .72rem/1 system-ui, sans-serif; text-transform: uppercase; letter-spacing: .07em; }
+.t-kind.hi { color: var(--sea); }
+.t-kind.lo { color: var(--muted); }
+
+/* Hour by hour */
+.hours { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 8px 0; }
+.hours th, .hours td { padding: 7px 6px; text-align: right; border-top: 1px solid var(--line); white-space: nowrap; }
+.hours thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); border-top: 0; border-bottom: 2px solid var(--line);
+  font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); vertical-align: bottom; }
+.hours thead small { display: block; font-size: .68rem; text-transform: none; letter-spacing: 0; }
+.hours th:first-child { text-align: left; }
+.hours tbody th { font-weight: 600; }
+.hours td { font-weight: 700; font-size: 1.02rem; }
+.hours td.na { color: var(--muted); font-weight: 400; font-size: .85rem; }
+.hours .day th { text-align: left; padding-top: 14px; font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; color: var(--accent); border-top: 0; }
+.sk-table { height: 260px; margin-top: 14px; border-radius: 12px; }
+@media (max-width: 380px) { .hours th, .hours td { padding-inline: 3px; } .hours td { font-size: .95rem; } }
 .foot { padding: 8px 14px 32px; color: var(--muted); font-size: .8rem; }
 
 /* Skeleton handoff */

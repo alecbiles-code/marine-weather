@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Marine Forecast</title>
-<meta name="description" content="Official NWS marine zone forecasts, found by map, location, name or zone code.">
+<meta name="description" content="Official NWS marine zone forecasts with hourly wind, waves and NOAA tides, found by map, location, name or zone code.">
 <meta name="theme-color" content="#0b1f33">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
@@ -84,6 +84,22 @@
       </div>
       <div class="content" id="fc-content"></div>
     </div>
+
+    <section class="panel" aria-labelledby="tide-h">
+      <h2 id="tide-h" class="section-h">Tides</h2>
+      <div id="tide" class="swap" data-state="loading" aria-busy="true">
+        <div class="skeleton" aria-hidden="true"><div class="sk sk-line w60"></div><div class="sk sk-obs"></div></div>
+        <div class="content" id="tide-content"></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="hr-h">
+      <h2 id="hr-h" class="section-h">Hour by hour: wind, waves, tide</h2>
+      <div id="hr" class="swap" data-state="loading" aria-busy="true">
+        <div class="skeleton" aria-hidden="true"><div class="sk sk-line w60"></div><div class="sk sk-line"></div><div class="sk sk-table"></div></div>
+        <div class="content" id="hr-content"></div>
+      </div>
+    </section>
 
     <details class="panel" id="boundary">
       <summary>Zone boundary map</summary>

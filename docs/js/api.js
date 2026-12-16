@@ -2,6 +2,7 @@
 // Browsers set their own User-Agent and do not allow scripts to change it; the NWS API
 // accepts browser requests as they are (verified 2026-12-16).
 import { splitSegments, synopsisFor, productPreamble } from './nws-text.js';
+import { coopsBegin, coopsTime } from './hourly.js';
 
 const API = 'https://api.weather.gov';
 
@@ -27,6 +28,35 @@ export async function zonesAtPoint(lat, lon) {
   const p = `${lat.toFixed(4)},${lon.toFixed(4)}`;
   const j = await getJSON(`${API}/zones?type=marine&include_geometry=false&point=${p}`);
   return j.features.map((f) => f.properties.id);
+}
+
+/**
+ * NWS raw gridpoint (hourly-resolution series) for a point, or null when the point is outside
+ * every NWS forecast grid (for example far offshore).
+ * @returns {Promise<object|null>} The gridpoint's properties.
+ */
+export async function pointGrid(lat, lon) {
+  const p = (await getJSON(`${API}/points/${lat.toFixed(4)},${lon.toFixed(4)}`)).properties;
+  if (!p?.forecastGridData) return null;
+  return (await getJSON(p.forecastGridData)).properties;
+}
+
+const COOPS = 'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter';
+let tidesP;
+export const loadTideStations = () => (tidesP ||= getJSON('data/tides.json'));
+
+/**
+ * NOAA CO-OPS tide predictions in feet above MLLW, times in GMT.
+ * @param {'h'|'hilo'} interval Hourly heights, or high and low times.
+ * @returns {Promise<Array<{t: number, v: number, type?: 'H'|'L'}>>} t is epoch ms.
+ */
+export async function tidePredictions(station, beginMs, hours, interval) {
+  const q = new URLSearchParams({ product: 'predictions', application: 'marine_weather_static_site', station,
+    begin_date: coopsBegin(beginMs), range: String(hours), datum: 'MLLW', units: 'english', time_zone: 'gmt', interval, format: 'json' });
+  const j = await getJSON(`${COOPS}?${q}`);
+  // CO-OPS answers 200 with {error: {message}} when it has no predictions.
+  if (!Array.isArray(j.predictions)) throw new Error(`NOAA returned no predictions: ${j.error?.message || 'no reason given'}`);
+  return j.predictions.map((p) => ({ t: coopsTime(p.t), v: Number(p.v), type: p.type }));
 }
 
 export const zoneGeometry = async (id) => (await getJSON(`${API}/zones/marine/${id}`)).geometry;
