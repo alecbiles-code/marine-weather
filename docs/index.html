@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Marine Forecast</title>
+<meta name="description" content="Official NWS marine zone forecasts, found by map, location, name or zone code.">
+<meta name="theme-color" content="#0b1f33">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="styles.css">
+<script>
+  // Apply the saved theme before first paint to avoid a flash.
+  try { document.documentElement.dataset.theme = localStorage.getItem('mw.theme') || 'auto'; } catch (e) {}
+</script>
+<script defer src="vendor/leaflet/leaflet.js"></script>
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#" aria-label="Marine Forecast, find a zone">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 15c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2M2 20c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2M12 3v7m0-7 5 5h-5"/></svg>
+    <span>Marine Forecast</span>
+  </a>
+  <button id="theme" class="theme-btn" type="button" aria-label="Color theme">Auto</button>
+</header>
+
+<nav class="pill" id="nav" role="tablist" aria-label="View">
+  <span class="pill-glide" aria-hidden="true"></span>
+  <button role="tab" type="button" data-view="find" aria-selected="true">Find</button>
+  <button role="tab" type="button" data-view="saved" aria-selected="false">Saved <span id="saved-count" class="count"></span></button>
+</nav>
+
+<main>
+  <section id="view-find" class="view" aria-labelledby="find-h">
+    <h2 id="find-h" class="sr-only">Find a marine forecast zone</h2>
+    <div class="search">
+      <label for="q" class="sr-only">Zone name, place, zone code or product header</label>
+      <input id="q" type="search" autocomplete="off" spellcheck="false" enterkeyhint="search"
+        placeholder="Edisto, AMZ362, or FZUS52 KCHS">
+      <ul id="results" class="results" hidden></ul>
+    </div>
+    <div class="actions">
+      <button id="locate" class="btn primary" type="button" data-magnetic><span>Use my location</span></button>
+      <span class="hint">or tap the water on the map</span>
+    </div>
+    <p id="find-status" class="status" role="status" aria-live="polite"></p>
+    <ul id="nearby" class="list" hidden></ul>
+    <div id="map" class="map" role="application" aria-label="Map. Tap a spot on the water to find its marine zone."></div>
+    <p class="fine">Zone list: NWS, snapshot <span id="zones-date">loading</span>. Map: &copy; OpenStreetMap contributors.</p>
+  </section>
+
+  <section id="view-saved" class="view" hidden aria-labelledby="saved-h">
+    <h2 id="saved-h" class="section-h">Saved zones</h2>
+    <ul id="saved" class="list"></ul>
+    <p id="saved-empty" class="empty">No saved zones yet. Open a zone and tap Save. Saved zones keep their last forecast on this device for reading offline.</p>
+  </section>
+
+  <section id="view-zone" class="view" hidden aria-labelledby="zone-name">
+    <div class="zone-head">
+      <div class="zone-tags">
+        <span class="code" id="zone-code"></span>
+        <span class="tag" id="zone-type"></span>
+      </div>
+      <h1 id="zone-name"></h1>
+      <p class="meta" id="zone-meta"></p>
+      <div class="zone-actions">
+        <button id="save" class="btn" type="button" data-magnetic aria-pressed="false"><span>Save</span></button>
+        <button id="share" class="btn" type="button" data-magnetic><span>Share link</span></button>
+        <button id="refresh" class="btn" type="button" data-magnetic><span>Refresh</span></button>
+      </div>
+    </div>
+
+    <div id="fc" class="swap" data-state="loading" aria-busy="true">
+      <div class="skeleton" aria-hidden="true">
+        <div class="sk sk-badge"></div>
+        <div class="sk sk-line w60"></div>
+        <div class="sk sk-block"></div>
+        <div class="sk-row"><div class="sk sk-label"></div><div class="sk sk-text"></div></div>
+        <div class="sk-row"><div class="sk sk-label"></div><div class="sk sk-text"></div></div>
+        <div class="sk-row"><div class="sk sk-label"></div><div class="sk sk-text"></div></div>
+        <div class="sk-row"><div class="sk sk-label"></div><div class="sk sk-text short"></div></div>
+      </div>
+      <div class="content" id="fc-content"></div>
+    </div>
+
+    <details class="panel" id="boundary">
+      <summary>Zone boundary map</summary>
+      <div id="zone-map" class="map small"></div>
+    </details>
+
+    <section class="panel" aria-labelledby="obs-h">
+      <h2 id="obs-h" class="section-h">Nearest observing stations</h2>
+      <p class="fine">Buoys and coastal stations, not forecasts. Readings via api.weather.gov; it does not carry wave data, so wave height and water temperature are on each station's NDBC page.</p>
+      <div id="obs" class="swap" data-state="loading">
+        <div class="skeleton" aria-hidden="true"><div class="sk sk-obs"></div><div class="sk sk-obs"></div></div>
+        <div class="content" id="obs-content"></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="src-h">
+      <h2 id="src-h" class="section-h">Official sources</h2>
+      <ul class="links" id="sources"></ul>
+    </section>
+  </section>
+</main>
+
+<footer class="foot">
+  <p>Forecast text is published by the National Weather Service and shown unedited. This site is not affiliated with NOAA or the NWS. Always check the official source before going out.</p>
+</footer>
+</body>
+</html>
