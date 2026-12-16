@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tools/nws-text.test.mjs",
+    "build-data": "node tools/build-data.mjs"
+  }
+}
